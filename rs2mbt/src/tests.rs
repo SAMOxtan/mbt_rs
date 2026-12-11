@@ -45,7 +45,7 @@ fn test_generic_function() {
 fn test_struct() {
     assert_rs2mbt(
         "struct Point { x: i32, y: i32 }",
-        "struct Point {\n  x : Int\n  y : Int\n}",
+        "priv struct Point {\n  x : Int\n  y : Int\n}",
     );
 }
 
@@ -61,7 +61,7 @@ fn test_pub_struct() {
 fn test_tuple_struct() {
     assert_rs2mbt(
         "struct Wrapper(i32);",
-        "struct Wrapper(Int)",
+        "priv struct Wrapper(Int)",
     );
 }
 
@@ -69,7 +69,7 @@ fn test_tuple_struct() {
 fn test_generic_struct() {
     assert_rs2mbt(
         "struct Pair<A, B> { first: A, second: B }",
-        "struct Pair[A, B] {\n  first : A\n  second : B\n}",
+        "priv struct Pair[A, B] {\n  first : A\n  second : B\n}",
     );
 }
 
@@ -77,7 +77,7 @@ fn test_generic_struct() {
 fn test_enum() {
     assert_rs2mbt(
         "enum Color { Red, Green, Blue }",
-        "enum Color {\n  Red\n  Green\n  Blue\n}",
+        "priv enum Color {\n  Red\n  Green\n  Blue\n}",
     );
 }
 
@@ -85,7 +85,7 @@ fn test_enum() {
 fn test_enum_with_payload() {
     assert_rs2mbt(
         "enum Shape { Circle(f64), Rect(f64, f64) }",
-        "enum Shape {\n  Circle(Double)\n  Rect(Double, Double)\n}",
+        "priv enum Shape {\n  Circle(Double)\n  Rect(Double, Double)\n}",
     );
 }
 
@@ -93,7 +93,7 @@ fn test_enum_with_payload() {
 fn test_enum_struct_variant() {
     assert_rs2mbt(
         "enum Expr { Lit(i32), BinOp { op: String, lhs: i32, rhs: i32 } }",
-        "enum Expr {\n  Lit(Int)\n  BinOp(op~ : String, lhs~ : Int, rhs~ : Int)\n}",
+        "priv enum Expr {\n  Lit(Int)\n  BinOp(op~ : String, lhs~ : Int, rhs~ : Int)\n}",
     );
 }
 
@@ -101,7 +101,7 @@ fn test_enum_struct_variant() {
 fn test_generic_enum() {
     assert_rs2mbt(
         "enum MyResult<T, E> { Ok(T), Err(E) }",
-        "enum MyResult[T, E] {\n  Ok(T)\n  Err(E)\n}",
+        "priv enum MyResult[T, E] {\n  Ok(T)\n  Err(E)\n}",
     );
 }
 
@@ -291,7 +291,7 @@ fn test_unary_neg() {
 fn test_not_operator() {
     assert_rs2mbt(
         "fn invert(b: bool) -> bool { !b }",
-        "fn invert(b : Bool) -> Bool {\n  not(b)\n}",
+        "fn invert(b : Bool) -> Bool {\n  !b\n}",
     );
 }
 
@@ -299,7 +299,7 @@ fn test_not_operator() {
 fn test_comparison_operators() {
     assert_rs2mbt(
         "fn cmp(a: i32, b: i32) -> bool { a == b || a != b && a <= b }",
-        "fn cmp(a : Int, b : Int) -> Bool {\n  a == b || a != b && a <= b\n}",
+        "fn cmp(a : Int, b : Int) -> Bool {\n  a == b || (a != b && a <= b)\n}",
     );
 }
 
@@ -482,7 +482,7 @@ fn test_box_unwrapped() {
 fn test_box_in_struct() {
     assert_rs2mbt(
         "struct Node { value: i32, next: Option<Box<Node>> }",
-        "struct Node {\n  value : Int\n  next : Option[Node]\n}",
+        "priv struct Node {\n  value : Int\n  next : Option[Node]\n}",
     );
 }
 
@@ -514,7 +514,7 @@ fn test_lifetime_in_fn_dropped() {
 fn test_lifetime_in_struct_dropped() {
     assert_rs2mbt(
         "struct Ref<'a> { data: &'a str }",
-        "struct Ref {\n  data : String\n}",
+        "priv struct Ref {\n  data : String\n}",
     );
 }
 
@@ -823,7 +823,7 @@ fn test_derive_hash() {
 fn test_empty_struct() {
     assert_rs2mbt(
         "struct Unit;",
-        "struct Unit {}",
+        "priv struct Unit {}",
     );
 }
 
@@ -969,7 +969,7 @@ fn test_enum_with_derive_multiple() {
 fn test_bytes_as_bytes() {
     assert_rs2mbt(
         "fn to_bytes(s: &str) -> Vec<u8> { s.as_bytes().to_vec() }",
-        "fn to_bytes(s : String) -> Array[Byte] {\n  s.to_bytes().to_array()\n}",
+        "fn to_bytes(s : String) -> Array[Byte] {\n  @encoding/utf8.encode(s).to_array()\n}",
     );
 }
 

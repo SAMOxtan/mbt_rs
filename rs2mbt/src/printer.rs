@@ -1,6 +1,6 @@
 use crate::mapping;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use syn::*;
 
 thread_local! {
@@ -10,6 +10,11 @@ thread_local! {
     static CURRENT_SELF_TYPE: RefCell<String> = RefCell::new(String::new());
     /// Current impl block's self type with generics, e.g., "Stack[T]"
     static CURRENT_SELF_TYPE_FULL: RefCell<String> = RefCell::new(String::new());
+    /// Names of type declarations that are referenced by a *public* signature
+    /// (pub fn params/return, pub struct fields, pub enum variant payloads,
+    /// pub const/static, pub trait method signatures, pub type-alias RHS).
+    /// A non-`pub` top-level type NOT in this set may be safely marked `priv`.
+    static PUB_SIGNATURE_TYPES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
 fn record_wrapper_type(name: &str) {
@@ -94,6 +99,155 @@ fn is_unit_struct(name: &str) -> bool {
     UNIT_STRUCTS.with(|set| set.borrow().contains(name))
 }
 
+/// True when a visibility is effectively public / restricted (i.e. exposed
+/// outside the current file). Mirrors `print_visibility`, which prints `pub`
+/// for both `Public` and `Restricted`, and nothing for `Inherited`.
+fn vis_is_exposed(vis: &Visibility) -> bool {
+    !matches!(vis, Visibility::Inherited)
+}
+
+/// Recursively collect every type name mentioned inside a `syn::Type`, e.g.
+/// `Vec<Option<Point>>` → {"Vec", "Option", "Point"}.
+fn collect_type_names(ty: &Type, out: &mut HashSet<String>) {
+    match ty {
+        Type::Path(tp) => {
+            if let Some(seg) = tp.path.segments.last() {
+                out.insert(seg.ident.to_string());
+            }
+            for seg in &tp.path.segments {
+                match &seg.arguments {
+                    PathArguments::AngleBracketed(ab) => {
+                        for arg in &ab.args {
+                            match arg {
+                                GenericArgument::Type(t) => collect_type_names(t, out),
+                                GenericArgument::AssocType(a) => collect_type_names(&a.ty, out),
+                                _ => {}
+                            }
+                        }
+                    }
+                    PathArguments::Parenthesized(p) => {
+                        for t in &p.inputs {
+                            collect_type_names(t, out);
+                        }
+                        if let ReturnType::Type(_, t) = &p.output {
+                            collect_type_names(t, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Type::Reference(r) => collect_type_names(&r.elem, out),
+        Type::Ptr(p) => collect_type_names(&p.elem, out),
+        Type::Slice(s) => collect_type_names(&s.elem, out),
+        Type::Array(a) => collect_type_names(&a.elem, out),
+        Type::Tuple(t) => {
+            for e in &t.elems {
+                collect_type_names(e, out);
+            }
+        }
+        Type::Paren(p) => collect_type_names(&p.elem, out),
+        Type::Group(g) => collect_type_names(&g.elem, out),
+        _ => {}
+    }
+}
+
+fn collect_trait_bound(b: &TypeParamBound, out: &mut HashSet<String>) {
+    if let TypeParamBound::Trait(tb) = b {
+        if let Some(seg) = tb.path.segments.last() {
+            out.insert(seg.ident.to_string());
+        }
+    }
+}
+
+fn collect_generics_types(g: &Generics, out: &mut HashSet<String>) {
+    for tp in &g.params {
+        if let GenericParam::Type(ttp) = tp {
+            for b in &ttp.bounds {
+                collect_trait_bound(b, out);
+            }
+        }
+    }
+    if let Some(wc) = &g.where_clause {
+        for pred in &wc.predicates {
+            if let WherePredicate::Type(pt) = pred {
+                collect_type_names(&pt.bounded_ty, out);
+                for b in &pt.bounds {
+                    collect_trait_bound(b, out);
+                }
+            }
+        }
+    }
+}
+
+/// Pre-scan the file and record every type name that appears in a **public**
+/// item's signature. Used as a safety guard so we never mark a `priv` type that
+/// leaks into a public signature (which would break visibility propagation).
+fn collect_pub_signature_types(file: &syn::File) {
+    let mut set: HashSet<String> = HashSet::new();
+    for item in &file.items {
+        match item {
+            Item::Fn(f) if vis_is_exposed(&f.vis) => {
+                for inp in &f.sig.inputs {
+                    if let FnArg::Typed(pt) = inp {
+                        collect_type_names(&pt.ty, &mut set);
+                    }
+                }
+                if let ReturnType::Type(_, t) = &f.sig.output {
+                    collect_type_names(t, &mut set);
+                }
+                collect_generics_types(&f.sig.generics, &mut set);
+            }
+            Item::Struct(s) if vis_is_exposed(&s.vis) => {
+                for f in &s.fields {
+                    collect_type_names(&f.ty, &mut set);
+                }
+                collect_generics_types(&s.generics, &mut set);
+            }
+            Item::Enum(e) if vis_is_exposed(&e.vis) => {
+                for v in &e.variants {
+                    for f in &v.fields {
+                        collect_type_names(&f.ty, &mut set);
+                    }
+                }
+                collect_generics_types(&e.generics, &mut set);
+            }
+            Item::Type(t) if vis_is_exposed(&t.vis) => {
+                // pub type alias RHS type is publicly exposed.
+                collect_type_names(&t.ty, &mut set);
+            }
+            Item::Const(c) if vis_is_exposed(&c.vis) => {
+                collect_type_names(&c.ty, &mut set);
+            }
+            Item::Static(s) if vis_is_exposed(&s.vis) => {
+                collect_type_names(&s.ty, &mut set);
+            }
+            Item::Trait(t) if vis_is_exposed(&t.vis) => {
+                for ti in &t.items {
+                    if let TraitItem::Fn(m) = ti {
+                        for inp in &m.sig.inputs {
+                            if let FnArg::Typed(pt) = inp {
+                                collect_type_names(&pt.ty, &mut set);
+                            }
+                        }
+                        if let ReturnType::Type(_, ty) = &m.sig.output {
+                            collect_type_names(ty, &mut set);
+                        }
+                    }
+                }
+                collect_generics_types(&t.generics, &mut set);
+            }
+            _ => {}
+        }
+    }
+    PUB_SIGNATURE_TYPES.with(|c| *c.borrow_mut() = set);
+}
+
+/// Is a top-level type name referenced by any public signature?
+fn is_pub_referenced(name: &str) -> bool {
+    PUB_SIGNATURE_TYPES.with(|c| c.borrow().contains(name))
+}
+
 /// Pre-scan file for `impl Drop for X` and record the type names + drop bodies.
 fn collect_drop_impls(file: &syn::File) {
     for item in &file.items {
@@ -135,6 +289,9 @@ pub fn to_moonbit(rust_src: &str) -> String {
 
     // Pre-scan for unit structs
     collect_unit_structs(&file);
+
+    // Pre-scan for types referenced by public signatures (priv safety guard)
+    collect_pub_signature_types(&file);
     let mut body = String::new();
     for item in &file.items {
         print_item(&mut body, item, 0);
@@ -261,6 +418,32 @@ fn print_visibility(buf: &mut String, vis: &Visibility) {
         Visibility::Public(_) => buf.push_str("pub "),
         Visibility::Restricted(_) => buf.push_str("pub "), // approximate
         Visibility::Inherited => {}
+    }
+}
+
+/// Visibility for top-level *struct / enum* declarations.
+/// Faithful mapping: a non-`pub` Rust type that is NOT referenced by any public
+/// signature becomes MoonBit `priv` (file private), instead of leaking with
+/// default package visibility.
+///
+/// Safety guard (prefer conservative over aggressive):
+///   * types that appear in a `pub` signature keep default visibility (priv
+///     would break visibility propagation);
+///   * types carrying `#[derive(...)]` are left at default visibility: marking
+///     them `priv` makes MoonBit report the derived trait impls as
+///     "unused trait implementation", a new warning we must not introduce.
+///
+/// `type` aliases are handled separately: `priv type` is rejected by the MoonBit
+/// compiler as deprecated/invalid visibility.
+fn print_type_decl_visibility(buf: &mut String, vis: &Visibility, ident: &str, has_derive: bool) {
+    match vis {
+        Visibility::Public(_) => buf.push_str("pub "),
+        Visibility::Restricted(_) => buf.push_str("pub "), // approximate
+        Visibility::Inherited => {
+            if !has_derive && !is_pub_referenced(ident) {
+                buf.push_str("priv ");
+            }
+        }
     }
 }
 
@@ -781,7 +964,7 @@ fn print_struct(buf: &mut String, s: &ItemStruct, level: usize) {
         buf.push('\n');
     }
     indent(buf, level);
-    print_visibility(buf, &s.vis);
+    print_type_decl_visibility(buf, &s.vis, &s.ident.to_string(), !derive_str.is_empty());
     buf.push_str("struct ");
     buf.push_str(&s.ident.to_string());
     print_generics(buf, &s.generics);
@@ -826,7 +1009,7 @@ fn print_enum(buf: &mut String, e: &ItemEnum, level: usize) {
         buf.push('\n');
     }
     indent(buf, level);
-    print_visibility(buf, &e.vis);
+    print_type_decl_visibility(buf, &e.vis, &e.ident.to_string(), !derive_str.is_empty());
     buf.push_str("enum ");
     buf.push_str(&e.ident.to_string());
     print_generics(buf, &e.generics);
@@ -873,6 +1056,8 @@ fn print_enum(buf: &mut String, e: &ItemEnum, level: usize) {
 
 fn print_type_alias(buf: &mut String, t: &ItemType, level: usize) {
     indent(buf, level);
+    // NOTE: `priv type` is invalid/deprecated in MoonBit, so type aliases keep
+    // default visibility (do NOT map Rust non-pub alias to `priv`).
     print_visibility(buf, &t.vis);
     buf.push_str("type ");
     buf.push_str(&t.ident.to_string());
@@ -1329,20 +1514,44 @@ fn print_expr(buf: &mut String, expr: &Expr, level: usize) {
         Expr::Unary(u) => {
             match u.op {
                 UnOp::Neg(_) => buf.push('-'),
-                UnOp::Not(_) => buf.push_str("not("),
+                UnOp::Not(_) => buf.push('!'), // latest MoonBit: `!expr` (not() deprecated)
                 UnOp::Deref(_) | _ => {} // drop deref for MoonBit
             }
+            // `!` / `-` are prefix operators; parenthesize operands that would
+            // otherwise re-associate (binary/logical/cast/if/match).
+            let needs_parens = matches!(u.op, UnOp::Not(_) | UnOp::Neg(_))
+                && matches!(
+                    u.expr.as_ref(),
+                    Expr::Binary(_) | Expr::Cast(_) | Expr::If(_) | Expr::Match(_)
+                );
+            if needs_parens {
+                buf.push('(');
+            }
             print_expr(buf, &u.expr, level);
-            if matches!(u.op, UnOp::Not(_)) {
+            if needs_parens {
                 buf.push(')');
             }
         }
         Expr::Binary(b) => {
+            let left_paren = binop_needs_parens(&b.op, &b.left);
+            let right_paren = binop_needs_parens(&b.op, &b.right);
+            if left_paren {
+                buf.push('(');
+            }
             print_expr(buf, &b.left, level);
+            if left_paren {
+                buf.push(')');
+            }
             buf.push(' ');
             print_binop(buf, &b.op);
             buf.push(' ');
+            if right_paren {
+                buf.push('(');
+            }
             print_expr(buf, &b.right, level);
+            if right_paren {
+                buf.push(')');
+            }
         }
         Expr::Call(c) => {
             // Check if this is a wrapper constructor: Box::new(x) → x
@@ -1399,6 +1608,36 @@ fn print_expr(buf: &mut String, expr: &Expr, level: usize) {
                 buf.push_str(" is ");
                 buf.push_str(pattern);
                 buf.push_str("(_))");
+                return;
+            }
+            // Option::is_some()/is_none() → `x is Some(_)` / `x is None` (latest syntax)
+            if m.args.is_empty() && matches!(method_str.as_str(), "is_some" | "is_none") {
+                buf.push('(');
+                print_expr(buf, &m.receiver, level);
+                buf.push_str(if method_str == "is_some" {
+                    " is Some(_))"
+                } else {
+                    " is None)"
+                });
+                return;
+            }
+            // String::as_bytes() → @encoding/utf8.encode(x) (String::to_bytes deprecated)
+            if method_str == "as_bytes" && m.args.is_empty() {
+                buf.push_str("@encoding/utf8.encode(");
+                print_expr(buf, &m.receiver, level);
+                buf.push(')');
+                return;
+            }
+            // StringView.to_string() → to_owned() (StringView::to_string deprecated)
+            if method_str == "to_string" && m.args.is_empty() && receiver_is_string_view(&m.receiver) {
+                print_expr(buf, &m.receiver, level);
+                buf.push_str(".to_owned()");
+                return;
+            }
+            // Option::flatten() → bind(identity) (flatten deprecated for Option)
+            if method_str == "flatten" && m.args.is_empty() {
+                print_expr(buf, &m.receiver, level);
+                buf.push_str(".bind(fn(__x) { __x })");
                 return;
             }
             let method = mapping::lookup_method(&method_str);
@@ -2140,6 +2379,40 @@ fn print_pat(buf: &mut String, pat: &Pat, level: usize) {
         }
         Pat::Rest(_) => buf.push_str(".."),
         _ => buf.push('_'),
+    }
+}
+
+fn is_logical_binop(op: &BinOp) -> Option<u8> {
+    // 1 = && (higher precedence), 2 = || (lower precedence)
+    match op {
+        BinOp::And(_) => Some(1),
+        BinOp::Or(_) => Some(2),
+        _ => None,
+    }
+}
+
+/// Whether a child of a logical binary expression must be parenthesized so that
+/// `&&` / `||` mixing is unambiguous (latest MoonBit warns on ambiguous precedence).
+fn binop_needs_parens(parent: &BinOp, child: &Expr) -> bool {
+    if let (Some(p), Expr::Binary(cb)) = (is_logical_binop(parent), child) {
+        if let Some(c) = is_logical_binop(&cb.op) {
+            // parenthesize when the child is a *different* logical operator
+            return p != c;
+        }
+    }
+    false
+}
+
+/// Heuristic: does this expression denote a StringView? Used to emit
+/// `.to_owned()` instead of the deprecated StringView `.to_string()`.
+fn receiver_is_string_view(expr: &Expr) -> bool {
+    if let Expr::MethodCall(m) = expr {
+        matches!(
+            m.method.to_string().as_str(),
+            "trim" | "trim_start" | "trim_end" | "strip_prefix" | "strip_suffix" | "substring"
+        )
+    } else {
+        false
     }
 }
 

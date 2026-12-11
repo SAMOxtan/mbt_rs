@@ -81,7 +81,7 @@ pub fn lookup_method(name: &str) -> &str {
         "as_str" => "",               // identity: &String → &str
         "to_owned" => "",             // identity in GC
         "contains" => "contains",
-        "starts_with" => "starts_with",
+        "starts_with" => "has_prefix", // latest MoonBit: String.has_prefix
         "ends_with" => "ends_with",
         "trim" => "trim",
         "trim_start" => "trim_start",
@@ -144,7 +144,7 @@ pub fn lookup_method(name: &str) -> &str {
         // === Option methods ===
         "unwrap" => "unwrap",
         "unwrap_or" => "unwrap_or",   // MoonBit: opt.unwrap_or(default)
-        "unwrap_or_else" => "or_else",
+        "unwrap_or_else" => "unwrap_or_else", // latest MoonBit: or_else deprecated
         "unwrap_or_default" => "or_default",
         "is_some" => "is_some",       // MoonBit: opt is Some(_) or method
         "is_none" => "is_none",

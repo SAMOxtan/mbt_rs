@@ -49,7 +49,7 @@ moon-check-rs2mbt:
     # Setup MoonBit project
     printf 'name = "test_rs2mbt"\n\nversion = "0.1.0"\n' > "$tmpdir/moon.mod"
     mkdir -p "$tmpdir/src"
-    touch "$tmpdir/src/moon.pkg"
+    printf 'import { "moonbitlang/core/encoding/utf8" @encoding/utf8, }\n' > "$tmpdir/src/moon.pkg"
     # Generate MoonBit from Rust fixtures + append test blocks
     "$root/rs2mbt/target/debug/rs2mbt" "$root/fixtures/input.rs" > "$tmpdir/src/generated.mbt"
     echo "" >> "$tmpdir/src/generated.mbt"
@@ -72,7 +72,7 @@ behavioral-test:
     trap 'rm -rf "$tmpdir"' EXIT
     printf 'name = "test_rs2mbt"\n\nversion = "0.1.0"\n' > "$tmpdir/moon.mod"
     mkdir -p "$tmpdir/src"
-    touch "$tmpdir/src/moon.pkg"
+    printf 'import { "moonbitlang/core/encoding/utf8" @encoding/utf8, }\n' > "$tmpdir/src/moon.pkg"
     "$root/rs2mbt/target/debug/rs2mbt" "$root/fixtures/input.rs" > "$tmpdir/src/generated.mbt"
     echo "" >> "$tmpdir/src/generated.mbt"
     cat "$root/fixtures/generated_test.mbt" >> "$tmpdir/src/generated.mbt"
@@ -91,7 +91,7 @@ convert file:
     trap 'rm -rf "$tmpdir"' EXIT
     printf 'name = "t"\n\nversion = "0.1.0"\n' > "$tmpdir/moon.mod"
     mkdir -p "$tmpdir/src"
-    touch "$tmpdir/src/moon.pkg"
+    printf 'import { "moonbitlang/core/encoding/utf8" @encoding/utf8, }\n' > "$tmpdir/src/moon.pkg"
     "$root/rs2mbt/target/debug/rs2mbt" "{{file}}" > "$tmpdir/src/out.mbt"
     cd "$tmpdir" && moon fmt 2>/dev/null
     cat "$tmpdir/src/out.mbt"
